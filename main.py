@@ -728,11 +728,19 @@ def _get_client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def _normalize_reg_number(raw: str) -> str:
+    return re.sub(r"\s+", "", (raw or "").strip()).upper()
+
+
+def _normalize_class_name(raw: str) -> str:
+    return re.sub(r"\s+", " ", (raw or "").strip()).upper()
+
+
 @app.post("/api/auth/login")
 def student_login(payload: LoginRequest, request: Request, background_tasks: BackgroundTasks):
-    reg_number = payload.reg_number.strip().upper()
-    name = payload.name.strip()
-    class_name = payload.class_name.strip()
+    reg_number = _normalize_reg_number(payload.reg_number)
+    name = re.sub(r"\s+", " ", payload.name.strip())
+    class_name = _normalize_class_name(payload.class_name)
 
     if not reg_number or not name or not class_name:
         raise HTTPException(status_code=400, detail="Registration number, name, and class are all required.")
@@ -743,7 +751,7 @@ def student_login(payload: LoginRequest, request: Request, background_tasks: Bac
     conn = get_db()
     try:
         user = conn.execute(
-            "SELECT * FROM users WHERE reg_number = ?",
+            "SELECT * FROM users WHERE LOWER(TRIM(reg_number)) = LOWER(?)",
             (reg_number,),
         ).fetchone()
 
@@ -1030,15 +1038,21 @@ def list_posts(
             query += " AND p.post_type = ?"
             params.append(post_type)
         if class_name:
-            query += " AND u.class_name = ?"
+            query += " AND LOWER(TRIM(u.class_name)) = LOWER(TRIM(?))"
             params.append(class_name)
         if user_id is not None:
             query += " AND p.user_id = ?"
             params.append(user_id)
         if q and q.strip():
-            like_q = f"%{q.strip()}%"
-            query += " AND (p.title LIKE ? OR p.content LIKE ? OR u.name LIKE ? OR u.reg_number LIKE ?)"
-            params.extend([like_q, like_q, like_q, like_q])
+            like_q = f"%{q.strip().lower()}%"
+            query += (
+                " AND ("
+                "LOWER(p.title) LIKE ? OR LOWER(p.content) LIKE ? OR "
+                "LOWER(u.name) LIKE ? OR LOWER(COALESCE(u.display_name, '')) LIKE ? OR "
+                "LOWER(u.reg_number) LIKE ? OR LOWER(u.class_name) LIKE ?"
+                ")"
+            )
+            params.extend([like_q, like_q, like_q, like_q, like_q, like_q])
 
         query += " ORDER BY p.created_at DESC LIMIT 100"
         rows = conn.execute(query, params).fetchall()
@@ -2331,7 +2345,7 @@ def admin_overview(_=Depends(require_admin)):
         ).fetchall()
 
         class_rows = conn.execute(
-            "SELECT DISTINCT class_name FROM users ORDER BY class_name COLLATE NOCASE"
+            "SELECT DISTINCT UPPER(TRIM(class_name)) AS class_name FROM users WHERE TRIM(class_name) != '' ORDER BY UPPER(TRIM(class_name))"
         ).fetchall()
 
         import json as _json
@@ -2399,16 +2413,18 @@ def admin_overview(_=Depends(require_admin)):
 # ---------- Campus Notice Board (Admin Editable, Multi-Class Targetable) ----------
 
 def _normalize_target_classes(payload: NoticePayload) -> str:
-    if payload.target_classes is not None:
-        cleaned = [c.strip() for c in payload.target_classes if c and c.strip()]
-        return ", ".join(dict.fromkeys(cleaned))
-    cleaned = [c.strip() for c in (payload.target_class or "").split(",") if c.strip()]
+    raw_list = (
+        payload.target_classes
+        if payload.target_classes is not None
+        else (payload.target_class or "").split(",")
+    )
+    cleaned = [_normalize_class_name(c) for c in raw_list if c and c.strip()]
     return ", ".join(dict.fromkeys(cleaned))
 
 
 @app.get("/api/notices")
 def list_notices(user=Depends(require_approved_user)):
-    my_class = (user.get("class_name") or "").strip().lower()
+    my_class = _normalize_class_name(user.get("class_name") or "").lower()
     conn = get_db()
     try:
         rows = conn.execute(
@@ -2420,7 +2436,7 @@ def list_notices(user=Depends(require_approved_user)):
             if not tc:
                 visible.append(dict(r))
             else:
-                targets = [c.strip().lower() for c in tc.split(",") if c.strip()]
+                targets = [_normalize_class_name(c).lower() for c in tc.split(",") if c.strip()]
                 if my_class in targets:
                     visible.append(dict(r))
         return {"notices": visible}
