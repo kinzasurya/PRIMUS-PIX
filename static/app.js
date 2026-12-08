@@ -1603,10 +1603,10 @@
         container.innerHTML = `<div class="empty-state"><h3>No students have signed in yet</h3></div>`;
         return;
       }
-      // Group students by class_name
+      // Group students by class_name (case-insensitive)
       const byClass = new Map();
       users.forEach((u) => {
-        const cls = (u.class_name || "Unassigned").trim();
+        const cls = (u.class_name || "Unassigned").trim().replace(/\s+/g, " ").toUpperCase();
         if (!byClass.has(cls)) byClass.set(cls, []);
         byClass.get(cls).push(u);
       });
